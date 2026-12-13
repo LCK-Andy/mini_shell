@@ -1,0 +1,72 @@
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace std;
+
+int main() {
+  while (true) {
+    // print input prompt
+    cout << "mini-shell> " << flush;
+
+    // read the whole line
+    string line;
+    if (!getline(cin, line)) {
+      cout << "\n";
+      break;
+    }
+
+    // split the line with whitespaces
+    istringstream iss(line);
+    vector<string> words;
+    string word;
+    while (iss >> word) {
+      words.push_back(word);
+    }
+    if (words.empty()) {
+      continue;
+    }
+
+    // debug: print all word in words
+    // for (auto w : words) {
+    //   cout << w << endl;
+    // }
+
+    // exit command
+    if (words[0] == "exit") {
+      break;
+    }
+
+    // separate command and arguments
+    vector<char*> args;
+    for (auto& w : words) {
+      args.push_back(w.data());
+    }
+    args.push_back(nullptr);
+
+    // fork a process and then execute the commands
+    pid_t pid = fork();
+
+    if (pid == 0) {
+      // chile process
+      execvp(args[0], args.data());
+      
+      std::cerr << "mini-shell: command not found: " << words[0] << "\n";
+
+      _exit(127); // _exit do C++ clean up
+    } else if (pid > 0) {
+      // parent process
+      int status = 0;
+      waitpid(pid, &status, 0);
+    } else {
+      // fork error
+      perror("fork");
+    }
+  }
+
+  return 0;
+}
