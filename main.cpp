@@ -229,15 +229,27 @@ int main() {
       pids.push_back(pid);
     }
 
-    // parent: close all tube ends, then wait for every child
+    // parent: close all tube ends
     for (int fd : tube_fds) {
       close(fd);
     }
-    for (size_t k = 0; k < pids.size(); k++) {
-      int status = 0;
-      waitpid(pids[k], &status, 0);
-      if (k == pids.size() - 1 && WIFEXITED(status)) {
-        last_status = WEXITSTATUS(status);  // the last command's grade
+
+    if (background) {
+      // do NOT wait: hand the children over to the background list
+      cout << "[bg]";
+      for (pid_t pid : pids) {
+        cout << " " << pid;
+        background_pids.push_back(pid);
+      }
+      cout << "\n";
+    } else {
+      // foreground: wait for every child, as before
+      for (size_t k = 0; k < pids.size(); k++) {
+        int status = 0;
+        waitpid(pids[k], &status, 0);
+        if (k == pids.size() - 1 && WIFEXITED(status)) {
+          last_status = WEXITSTATUS(status);  // the last command's grade
+        }
       }
     }
   }
