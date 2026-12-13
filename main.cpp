@@ -69,27 +69,34 @@ int main() {
     //   continue;
     // }
 
-    // find ">"
-    size_t gt = words.size();
+    // find "<" and ">" if any
+    string in_file, out_file;
+    size_t cmd_end = words.size();  // where the command part stops
+    bool syntax_error = false;
+
     for (size_t i = 0; i < words.size(); i++) {
-      if (words[i] == ">") {
-        gt = i;
-        break;
+      if (words[i] == ">" || words[i] == "<") {
+        // symbol must be followed by a filename
+        if (i + 1 >= words.size()) {
+          cerr << "syntax error: expected filename after " << words[i] << "\n";
+          syntax_error = true;
+          break;
+        }
+        // the command part stops at the first symbol
+        if (cmd_end == words.size()) {
+          cmd_end = i;
+        }
+        if (words[i] == ">") {
+          out_file = words[i + 1];
+        } else {
+          in_file = words[i + 1];
+        }
       }
     }
 
-    // ">" must be followed by a filename
-    if (gt != words.size() && gt + 1 >= words.size()) {
-      cerr << "syntax error: expected filename after >\n";
+    if (syntax_error) {
       last_status = 2;
-      continue;
-    }
-
-    string out_file;
-    size_t cmd_end = words.size();
-    if (gt != words.size()) {  // how many words belong to the command?
-      out_file = words[gt + 1];
-      cmd_end = gt;
+      continue;  // back to the prompt
     }
 
     // separate command and arguments
@@ -104,7 +111,7 @@ int main() {
     pid_t pid = fork();
 
     if (pid == 0) {
-      
+
       // redirect stdout if ">" was given
       if (!out_file.empty()) {
         int fd = open(out_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -114,6 +121,17 @@ int main() {
         }
         dup2(fd, STDOUT_FILENO);  // plug the file into socket no.1
         close(fd);                // the fd plate is no longer needed
+      }
+
+      // redirect stdin if "<" was given
+      if (!in_file.empty()) {
+        int fd = open(in_file.c_str(), O_RDONLY);  // read-only, and NO O_CREAT
+        if (fd < 0) {
+          perror("open");  // e.g. No such file or directory
+          _exit(1);
+        }
+        dup2(fd, STDIN_FILENO);  // plug the file into socket no.0
+        close(fd);
       }
 
       // chile process
