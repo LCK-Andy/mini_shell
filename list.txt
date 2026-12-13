@@ -1,0 +1,8 @@
+Makefile
+README.md
+compile_flags.txt
+hello
+list.txt
+main.cpp
+minishell
+minishell.dSYM

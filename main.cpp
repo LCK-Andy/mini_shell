@@ -41,7 +41,6 @@ int main() {
     //   cout << w << endl;
     // }
 
-
     // exit command
     if (words[0] == "exit") {
       break;
@@ -68,6 +67,84 @@ int main() {
     //   cout << getcwd(buf, sizeof(buf)) << "\n";
     //   continue;
     // }
+
+    // pipelining "|"
+    size_t pipe_pos = words.size();
+    for (size_t i = 0; i < words.size(); i++) {
+      if (words[i] == "|") {
+        pipe_pos = i;
+        break;
+      }
+    }
+
+    if (pipe_pos != words.size()) {
+      // connecting 2 commands by a pipe
+
+      // left: words[0 ... pipe_pos)
+      // right: words[pipe_pos+1 ... end]
+      if (pipe_pos == 0 || pipe_pos + 1 >= words.size()) {
+        cerr << "syntax error: expected command around |\n";
+        last_status = 2;
+        continue;
+      }
+
+      // build args for both sides
+      vector<char*> args_left, args_right;
+      for (size_t i = 0; i < pipe_pos; i++) {
+        args_left.push_back(words[i].data());
+      }
+      args_left.push_back(nullptr);
+
+      for (size_t i = pipe_pos + 1; i < words.size(); i++) {
+        args_right.push_back(words[i].data());
+      }
+      args_right.push_back(nullptr);
+
+      // create the pipe before forking
+      int tube[2];
+      if (pipe(tube) != 0) {
+        perror("pipe");
+        continue;
+      }
+
+      // left: stdout -> write end of tube
+      pid_t pid_left = fork();
+      if (pid_left == 0) {
+        dup2(tube[1], STDOUT_FILENO);
+        close(tube[0]);
+        close(tube[1]);
+        execvp(args_left[0], args_left.data());
+        cerr << "mini-shell: command not found: " << words[0] << "\n";
+        _exit(127);
+      }
+
+      // right: stdin -> read end of tube
+      pid_t pid_right = fork();
+      if (pid_right == 0) {
+        dup2(tube[0], STDIN_FILENO);
+        close(tube[0]);
+        close(tube[1]);
+        execvp(args_right[0], args_right.data());
+        cerr << "mini-shell: command not found: " << words[pipe_pos + 1]
+             << "\n";
+        _exit(127);
+      }
+
+      // parent: close BOTH ends, then wait for BOTH children
+      close(tube[0]);
+      close(tube[1]);
+      int status = 0;
+      waitpid(pid_left, &status, 0);
+      if (WIFEXITED(status)) {
+        last_status = WEXITSTATUS(status);
+      }
+      waitpid(pid_right, &status, 0);
+      if (WIFEXITED(status)) {
+        last_status = WEXITSTATUS(status);
+      }
+
+      continue;  // pipe line done, back to the prompt
+    }
 
     // find "<" and ">" if any
     string in_file, out_file;
@@ -111,7 +188,6 @@ int main() {
     pid_t pid = fork();
 
     if (pid == 0) {
-
       // redirect stdout if ">" was given
       if (!out_file.empty()) {
         int fd = open(out_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
