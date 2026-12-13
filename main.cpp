@@ -118,6 +118,7 @@ int main() {
         _exit(127);
       }
 
+      
       // right: stdin -> read end of tube
       pid_t pid_right = fork();
       if (pid_right == 0) {
