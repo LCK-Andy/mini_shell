@@ -10,9 +10,11 @@
 using namespace std;
 
 int main() {
+  int last_status = 0;
+
   while (true) {
     // print input prompt
-    cout << "mini-shell> " << flush;
+    cout << "mini-shell [" << last_status << "]> " << flush;
 
     // read the whole line
     string line;
@@ -46,9 +48,13 @@ int main() {
     if (words[0] == "cd") {
       if (words.size() < 2) {
         cerr << "cd: missing directory\n";
+        last_status = 1;
       } else if (chdir(words[1].c_str()) != 0) {
         // chdir failed: print the reason, e.g. no such directory
         perror("cd");
+        last_status = 1;
+      } else {
+        last_status = 0;
       }
       continue;
     }
@@ -59,7 +65,6 @@ int main() {
       cout << getcwd(buf, sizeof(buf)) << "\n";
       continue;
     }
-      
 
     // separate command and arguments
     vector<char*> args;
@@ -77,11 +82,15 @@ int main() {
 
       std::cerr << "mini-shell: command not found: " << words[0] << "\n";
 
-      _exit(127); // _exit do C++ clean up
+      _exit(127);  // _exit do C++ clean up
     } else if (pid > 0) {
       // parent process
       int status = 0;
       waitpid(pid, &status, 0);
+
+      if (WIFEXITED(status)) {
+        last_status = WEXITSTATUS(status);
+      }
     } else {
       // fork error
       perror("fork");
