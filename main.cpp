@@ -50,6 +50,7 @@ int main() {
         // chdir failed: print the reason, e.g. no such directory
         perror("cd");
       }
+      continue;
     }
 
     // pwd command
