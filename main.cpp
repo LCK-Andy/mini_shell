@@ -1,6 +1,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -41,6 +42,24 @@ int main() {
       break;
     }
 
+    // cd command
+    if (words[0] == "cd") {
+      if (words.size() < 2) {
+        cerr << "cd: missing directory\n";
+      } else if (chdir(words[1].c_str()) != 0) {
+        // chdir failed: print the reason, e.g. no such directory
+        perror("cd");
+      }
+    }
+
+    // pwd command
+    if (words[0] == "pwd") {
+      char buf[1024];
+      cout << getcwd(buf, sizeof(buf)) << "\n";
+      continue;
+    }
+      
+
     // separate command and arguments
     vector<char*> args;
     for (auto& w : words) {
@@ -54,7 +73,7 @@ int main() {
     if (pid == 0) {
       // chile process
       execvp(args[0], args.data());
-      
+
       std::cerr << "mini-shell: command not found: " << words[0] << "\n";
 
       _exit(127); // _exit do C++ clean up
