@@ -72,6 +72,7 @@ void run_command(Stage& s, int pipe_in, int pipe_out,
 
 int main() {
   int last_status = 0;
+  vector<pid_t> background_pids;  // jobs sent to the background, not yet reaped
 
   while (true) {
     // print input prompt
@@ -92,6 +93,16 @@ int main() {
       words.push_back(word);
     }
     if (words.empty()) {
+      continue;
+    }
+
+    // background marker: "&" must be the last word
+    bool background = false;
+    if (words.back() == "&") {
+      background = true;
+      words.pop_back();
+    }
+    if (words.empty()) {  // the line was just "&"
       continue;
     }
 
