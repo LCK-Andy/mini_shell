@@ -1,0 +1,11 @@
+Makefile
+README.md
+compile_flags.txt
+hello
+list.txt
+main.cpp
+minishell
+minishell.dSYM
+out.txt
+sorted.txt
+sorted2.txt

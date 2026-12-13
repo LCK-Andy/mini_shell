@@ -7,9 +7,68 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace std;
+
+// ---- one segment of a command line, split by "|" ----
+struct Stage {
+  vector<string> cmd;  // the command and its arguments
+  string in_file;      // file after "<" (empty if none)
+  string out_file;     // file after ">" (empty if none)
+};
+
+// run one stage inside a child process.
+// never returns: it either execs or _exit()s.
+// note: not const — execvp is a C-era API and wants char*, so we need
+// the non-const .data() that gives a char* for each word.
+void run_command(Stage& s, int pipe_in, int pipe_out,
+                 const vector<int>& tube_fds) {
+  // 1. plug the tube into my sockets first (if I have neighbours)
+  if (pipe_in >= 0) {
+    dup2(pipe_in, STDIN_FILENO);  // read end -> socket no.0
+  }
+  if (pipe_out >= 0) {
+    dup2(pipe_out, STDOUT_FILENO);  // write end -> socket no.1
+  }
+
+  // 2. close every raw tube plate (the socket copies survive)
+  for (int fd : tube_fds) {
+    close(fd);
+  }
+
+  // 3. my own redirects (these override the tube if both are given)
+  if (!s.out_file.empty()) {
+    int fd = open(s.out_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+      perror("open");
+      _exit(1);
+    }
+    dup2(fd, STDOUT_FILENO);
+    close(fd);
+  }
+  if (!s.in_file.empty()) {
+    int fd = open(s.in_file.c_str(), O_RDONLY);  // no O_CREAT here
+    if (fd < 0) {
+      perror("open");
+      _exit(1);
+    }
+    dup2(fd, STDIN_FILENO);
+    close(fd);
+  }
+
+  // 4. transform into the command
+  vector<char*> args;
+  for (auto& w : s.cmd) {
+    args.push_back(w.data());
+  }
+  args.push_back(nullptr);
+
+  execvp(args[0], args.data());
+  cerr << "mini-shell: command not found: " << s.cmd[0] << "\n";
+  _exit(127);
+}
 
 int main() {
   int last_status = 0;
@@ -36,14 +95,9 @@ int main() {
       continue;
     }
 
-    // debug: print all word in words
-    // for (auto w : words) {
-    //   cout << w << endl;
-    // }
-
-    // exit command
+    // exit command: hand the last grade to whoever ran the shell
     if (words[0] == "exit") {
-      break;
+      return last_status;
     }
 
     // cd command
@@ -61,114 +115,61 @@ int main() {
       continue;
     }
 
-    // pwd command
-    // if (words[0] == "pwd") {
-    //   char buf[1024];
-    //   cout << getcwd(buf, sizeof(buf)) << "\n";
-    //   continue;
-    // }
-
-    // pipelining "|"
-    size_t pipe_pos = words.size();
-    for (size_t i = 0; i < words.size(); i++) {
-      if (words[i] == "|") {
-        pipe_pos = i;
-        break;
-      }
-    }
-
-    if (pipe_pos != words.size()) {
-      // connecting 2 commands by a pipe
-
-      // left: words[0 ... pipe_pos)
-      // right: words[pipe_pos+1 ... end]
-      if (pipe_pos == 0 || pipe_pos + 1 >= words.size()) {
-        cerr << "syntax error: expected command around |\n";
-        last_status = 2;
-        continue;
-      }
-
-      // build args for both sides
-      vector<char*> args_left, args_right;
-      for (size_t i = 0; i < pipe_pos; i++) {
-        args_left.push_back(words[i].data());
-      }
-      args_left.push_back(nullptr);
-
-      for (size_t i = pipe_pos + 1; i < words.size(); i++) {
-        args_right.push_back(words[i].data());
-      }
-      args_right.push_back(nullptr);
-
-      // create the pipe before forking
-      int tube[2];
-      if (pipe(tube) != 0) {
-        perror("pipe");
-        continue;
-      }
-
-      // left: stdout -> write end of tube
-      pid_t pid_left = fork();
-      if (pid_left == 0) {
-        dup2(tube[1], STDOUT_FILENO);
-        close(tube[0]);
-        close(tube[1]);
-        execvp(args_left[0], args_left.data());
-        cerr << "mini-shell: command not found: " << words[0] << "\n";
-        _exit(127);
-      }
-
-      
-      // right: stdin -> read end of tube
-      pid_t pid_right = fork();
-      if (pid_right == 0) {
-        dup2(tube[0], STDIN_FILENO);
-        close(tube[0]);
-        close(tube[1]);
-        execvp(args_right[0], args_right.data());
-        cerr << "mini-shell: command not found: " << words[pipe_pos + 1]
-             << "\n";
-        _exit(127);
-      }
-
-      // parent: close BOTH ends, then wait for BOTH children
-      close(tube[0]);
-      close(tube[1]);
-      int status = 0;
-      waitpid(pid_left, &status, 0);
-      if (WIFEXITED(status)) {
-        last_status = WEXITSTATUS(status);
-      }
-      waitpid(pid_right, &status, 0);
-      if (WIFEXITED(status)) {
-        last_status = WEXITSTATUS(status);
-      }
-
-      continue;  // pipe line done, back to the prompt
-    }
-
-    // find "<" and ">" if any
-    string in_file, out_file;
-    size_t cmd_end = words.size();  // where the command part stops
+    // split the words into stages by "|"
+    vector<vector<string>> stage_words;
+    vector<string> current;
     bool syntax_error = false;
-
-    for (size_t i = 0; i < words.size(); i++) {
-      if (words[i] == ">" || words[i] == "<") {
-        // symbol must be followed by a filename
-        if (i + 1 >= words.size()) {
-          cerr << "syntax error: expected filename after " << words[i] << "\n";
+    for (auto& w : words) {
+      if (w == "|") {
+        if (current.empty()) {  // "|" at the start, or two "|" in a row
+          cerr << "syntax error: expected command around |\n";
           syntax_error = true;
           break;
         }
-        // the command part stops at the first symbol
-        if (cmd_end == words.size()) {
-          cmd_end = i;
-        }
-        if (words[i] == ">") {
-          out_file = words[i + 1];
+        stage_words.push_back(current);
+        current.clear();
+      } else {
+        current.push_back(w);
+      }
+    }
+    if (!syntax_error) {
+      if (current.empty()) {  // line ended with "|"
+        cerr << "syntax error: expected command after |\n";
+        syntax_error = true;
+      } else {
+        stage_words.push_back(current);
+      }
+    }
+
+    // parse each stage: pull out "<" / ">" files, the rest is the command
+    vector<Stage> stages;
+    for (auto& ws : stage_words) {
+      Stage s;
+      for (size_t i = 0; i < ws.size(); i++) {
+        if (ws[i] == ">" || ws[i] == "<") {
+          if (i + 1 >= ws.size()) {  // symbol must be followed by a filename
+            cerr << "syntax error: expected filename after " << ws[i] << "\n";
+            syntax_error = true;
+            break;
+          }
+          if (ws[i] == ">") {
+            s.out_file = ws[i + 1];
+          } else {
+            s.in_file = ws[i + 1];
+          }
+          i++;  // skip the filename as well
         } else {
-          in_file = words[i + 1];
+          s.cmd.push_back(ws[i]);
         }
+      }
+      stages.push_back(s);
+    }
+
+    // a stage like "> f" alone has no command at all
+    for (auto& s : stages) {
+      if (s.cmd.empty()) {
+        cerr << "syntax error: missing command\n";
+        syntax_error = true;
       }
     }
 
@@ -177,59 +178,58 @@ int main() {
       continue;  // back to the prompt
     }
 
-    // separate command and arguments
-    // separate command and arguments (stop before ">" if any)
-    vector<char*> args;
-    for (size_t i = 0; i < cmd_end; i++) {
-      args.push_back(words[i].data());
+    // create one tube between every pair of neighbouring stages
+    vector<pair<int, int>> tubes;  // {read end, write end}
+    vector<int> tube_fds;          // flat list, so children can close them all
+    bool pipe_error = false;
+    for (size_t k = 0; k + 1 < stages.size(); k++) {
+      int fds[2];
+      if (pipe(fds) != 0) {
+        perror("pipe");
+        pipe_error = true;
+        break;
+      }
+      tubes.push_back({fds[0], fds[1]});
+      tube_fds.push_back(fds[0]);
+      tube_fds.push_back(fds[1]);
     }
-    args.push_back(nullptr);
-
-    // fork a process and then execute the commands
-    pid_t pid = fork();
-
-    if (pid == 0) {
-      // redirect stdout if ">" was given
-      if (!out_file.empty()) {
-        int fd = open(out_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (fd < 0) {
-          perror("open");
-          _exit(1);
-        }
-        dup2(fd, STDOUT_FILENO);  // plug the file into socket no.1
-        close(fd);                // the fd plate is no longer needed
+    if (pipe_error) {
+      for (int fd : tube_fds) {
+        close(fd);  // clean up the tubes we already made
       }
+      continue;
+    }
 
-      // redirect stdin if "<" was given
-      if (!in_file.empty()) {
-        int fd = open(in_file.c_str(), O_RDONLY);  // read-only, and NO O_CREAT
-        if (fd < 0) {
-          perror("open");  // e.g. No such file or directory
-          _exit(1);
-        }
-        dup2(fd, STDIN_FILENO);  // plug the file into socket no.0
-        close(fd);
+    // fork one child per stage
+    vector<pid_t> pids;
+    for (size_t k = 0; k < stages.size(); k++) {
+      // my left neighbour's read end / right neighbour's write end
+      int pipe_in = (k > 0) ? tubes[k - 1].first : -1;
+      int pipe_out = (k + 1 < stages.size()) ? tubes[k].second : -1;
+
+      pid_t pid = fork();
+      if (pid == 0) { // child process 
+        run_command(stages[k], pipe_in, pipe_out, tube_fds);  // never returns
       }
+      if (pid < 0) { // error 
+        perror("fork");
+        break;  // still wait for the children that did start
+      }
+      pids.push_back(pid);
+    }
 
-      // chile process
-      execvp(args[0], args.data());
-
-      std::cerr << "mini-shell: command not found: " << words[0] << "\n";
-
-      _exit(127);  // _exit do C++ clean up
-    } else if (pid > 0) {
-      // parent process
+    // parent: close all tube ends, then wait for every child
+    for (int fd : tube_fds) {
+      close(fd);
+    }
+    for (size_t k = 0; k < pids.size(); k++) {
       int status = 0;
-      waitpid(pid, &status, 0);
-
-      if (WIFEXITED(status)) {
-        last_status = WEXITSTATUS(status);
+      waitpid(pids[k], &status, 0);
+      if (k == pids.size() - 1 && WIFEXITED(status)) {
+        last_status = WEXITSTATUS(status);  // the last command's grade
       }
-    } else {
-      // fork error
-      perror("fork");
     }
   }
 
-  return 0;
+  return last_status;
 }
