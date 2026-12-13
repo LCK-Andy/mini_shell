@@ -75,6 +75,22 @@ int main() {
   vector<pid_t> background_pids;  // jobs sent to the background, not yet reaped
 
   while (true) {
+    // collect finished background jobs (non-blocking)
+    for (size_t k = 0; k < background_pids.size();) {
+      int status = 0;
+      pid_t r = waitpid(background_pids[k], &status, WNOHANG);
+      if (r == background_pids[k]) {  // it finished
+        cout << "mini-shell: background job " << background_pids[k]
+             << " done\n";
+        if (WIFEXITED(status)) {
+          cout << "mini-shell:   exit code " << WEXITSTATUS(status) << "\n";
+        }
+        background_pids.erase(background_pids.begin() + k);  // remove from list
+      } else {
+        k++;  // still running, check the next one
+      }
+    }
+
     // print input prompt
     cout << "mini-shell [" << last_status << "]> " << flush;
 
@@ -102,6 +118,7 @@ int main() {
       background = true;
       words.pop_back();
     }
+
     if (words.empty()) {  // the line was just "&"
       continue;
     }
@@ -219,10 +236,10 @@ int main() {
       int pipe_out = (k + 1 < stages.size()) ? tubes[k].second : -1;
 
       pid_t pid = fork();
-      if (pid == 0) { // child process 
+      if (pid == 0) {                                         // child process
         run_command(stages[k], pipe_in, pipe_out, tube_fds);  // never returns
       }
-      if (pid < 0) { // error 
+      if (pid < 0) {  // error
         perror("fork");
         break;  // still wait for the children that did start
       }
